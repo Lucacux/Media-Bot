@@ -1,0 +1,14 @@
+# Nunca meter secretos ni basura en la imagen
+.env
+.env.*
+!.env.example
+.git
+.gitignore
+__pycache__/
+*.pyc
+*.pyo
+venv/
+.venv/
+*.log
+README.md
+assets/
