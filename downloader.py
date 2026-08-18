@@ -51,6 +51,84 @@ def _impersonate_target():
         return None
 
 
+# ── Reintentos ante el 403 de googlevideo ────────────────────────────────────
+# El 403 no viene de la extracción (esa anda: por eso el bot llega a mostrar los
+# botones) sino del GET al stream: YouTube exige un PO Token atado al video y,
+# sin proveedor, yt-dlp cae al cliente android_vr, cuyas URLs googlevideo
+# rechaza con 403. Verificado a mano el 2026-08-18 contra tres videos distintos
+# y con yt-dlp 2026.6.9 y 2026.7.4: mismo error, así que no era la versión.
+#
+# Los escalones van de mejor a peor calidad; el último degrada a AAC ~96k pero
+# baja, y marca progress.degraded para que el bot lo diga en Discord en vez de
+# ensuciar la librería en silencio.
+_JS_RUNTIMES = {'deno': {}, 'node': {}}   # el que esté presente en la imagen
+
+# Sidecar bgutil que emite los PO Token. Si la env no está, el plugin usa su
+# default (127.0.0.1:4416), que dentro del contenedor del bot no existe.
+POT_PROVIDER_URL = os.getenv('POT_PROVIDER_URL', '').strip()
+
+
+def _pot_args() -> dict:
+    if not POT_PROVIDER_URL:
+        return {}
+    return {'youtubepot-bgutilhttp': {'base_url': [POT_PROVIDER_URL]}}
+
+_RETRY_LADDER = (
+    ({},                                               'directo',             False),
+    ({'cachedir': False},                              'sin cache de player', False),
+    ({'cachedir': False, 'source_address': '0.0.0.0'}, 'forzando IPv4',       False),
+    ({'cachedir': False,
+      'extractor_args': {'youtube': {
+          'player_client': ['web_safari', 'tv', 'mweb'],
+          'fetch_pot':     ['always'],
+      }}},                                             'PO token (bgutil)',   False),
+    ({'cachedir': False,
+      'extractor_args': {'youtube': {
+          'player_client': ['android'],
+      }}},                                             'cliente android',     True),
+)
+
+_BLOCKED_RE = re.compile(
+    r'HTTP Error 40[13]|Forbidden|Sign in to confirm|not a bot'
+    r'|Requested format is not available|DRM protected',
+    re.I,
+)
+
+
+def _extract_with_retries(url: str, opts: dict, *, download: bool = True,
+                          progress: 'ProgressState | None' = None) -> dict:
+    """
+    Corre extract_info bajando por la escalera mientras el error huela a bloqueo
+    de YouTube. Cualquier otro error (video privado, disco lleno) se propaga en
+    el primer intento: reintentar ahí solo tarda más y confunde el diagnóstico.
+    """
+    ladder   = _RETRY_LADDER if _is_youtube(url) else _RETRY_LADDER[:1]
+    last_exc = None
+
+    for extra, label, degraded in ladder:
+        try:
+            attempt = {**opts, 'js_runtimes': _JS_RUNTIMES, **extra}
+            attempt['extractor_args'] = {
+                **_pot_args(), **attempt.get('extractor_args', {}),
+            }
+            with yt_dlp.YoutubeDL(attempt) as ydl:
+                result = ydl.extract_info(url, download=download)
+        except Exception as exc:
+            if not _BLOCKED_RE.search(str(exc)):
+                raise
+            last_exc = exc
+            print(f"[yt-dlp] '{label}' bloqueado, sigo: {exc}", flush=True)
+            continue
+
+        if last_exc:
+            print(f"[yt-dlp] recuperado con '{label}': {url}", flush=True)
+        if degraded and progress is not None:
+            progress.degraded = label
+        return result
+
+    raise last_exc
+
+
 def get_info(url: str) -> dict:
     """
     Extrae metadata de la URL. Para sitios externos usa User-Agent de Chrome
@@ -75,8 +153,7 @@ def get_info(url: str) -> dict:
             opts['impersonate'] = target   # imita Chrome → evita 410 Gone
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=False)
+        return _extract_with_retries(url, opts, download=False)
     except Exception:
         if _is_youtube(url):
             raise   # para YouTube propagamos el error igual que antes
@@ -103,6 +180,7 @@ class ProgressState:
         self.postprocessing = False
         self.done           = False
         self.error          = None
+        self.degraded       = None   # etiqueta del escalon degradado que salvo la descarga
 
     def hook(self, d: dict):
         if d['status'] == 'downloading':
@@ -293,8 +371,7 @@ def download_music(url: str, info: dict, base_path: str, progress: ProgressState
         'no_warnings': True,
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        result = ydl.extract_info(url, download=True)
+    result = _extract_with_retries(url, ydl_opts, download=True, progress=progress)
 
     # ruta final del mp3 (tras la extracción de audio)
     mp3_path = result['requested_downloads'][0]['filepath']
@@ -344,8 +421,7 @@ def download_video(url: str, info: dict, base_path: str, progress: ProgressState
         'no_warnings': True,
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    _extract_with_retries(url, ydl_opts, download=True, progress=progress)
 
     progress.done = True
     return out_dir
@@ -392,8 +468,7 @@ def download_other(url: str, progress: ProgressState) -> tuple[str, str]:
     if target:
         ydl_opts['impersonate'] = target   # imita Chrome → evita 410 Gone
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    _extract_with_retries(url, ydl_opts, download=True, progress=progress)
 
     progress.done = True
     return SHOW_DIR, filename

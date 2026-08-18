@@ -42,6 +42,18 @@ def progress_bar(percent: float, length: int = 16) -> str:
     return f"`[{'█' * filled}{'░' * (length - filled)}]`"
 
 
+def degraded_warning(progress: ProgressState) -> str:
+    """
+    Aviso cuando la descarga solo salio por un escalon de peor calidad. Sin esto
+    la libreria se llena de AAC ~96k sin que nadie se entere de que el camino
+    bueno (bestaudio + PO token) esta caido.
+    """
+    if not progress.degraded:
+        return ""
+    return (f"\n⚠️ Calidad degradada: salio por `{progress.degraded}` "
+            f"(audio ~96 kbps). Revisa el proveedor de PO Token.")
+
+
 def build_progress_content(progress: ProgressState, media_type: str) -> str:
     icons = {"music": "🎵", "video": "🎬", "other": "🎞️"}
     icon  = icons.get(media_type, "⬇️")
@@ -302,6 +314,7 @@ async def on_message(message: discord.Message):
             updater.cancel()
             await status_msg.edit(
                 content=f"✅ **Música descargada exitosamente.**\n📁 `{out_path}`"
+                        + degraded_warning(progress)
             )
         except Exception as exc:
             updater.cancel()
