@@ -35,28 +35,55 @@ python bot.py
 
 See `.env.example` — bot token, Discord channel, destination path for downloads (Plex-compatible structure), and Jellyfin config if applicable.
 
-## 🔑 YouTube PO Token (required since 2026)
+## 🔑 YouTube y el 403 de googlevideo
 
-YouTube now binds a **PO Token** to the video before its servers will hand over a
-stream. Without a token provider, `yt-dlp` extracts the metadata fine but the
-media request comes back `HTTP Error 403: Forbidden` — which surfaces in Discord
-as *"❌ Error al descargar música."*
+En agosto de 2026 todas las descargas de YouTube empezaron a fallar con:
 
-The bot asks a **bgutil provider sidecar** for that token:
-
-```bash
-docker compose -f docker-compose.pot-provider.yml up -d
-curl -s http://127.0.0.1:4416/ping     # {"server_uptime":...,"version":"1.3.1"}
+```
+ERROR: unable to download video data: HTTP Error 403: Forbidden
 ```
 
-Then point the bot at it with `POT_PROVIDER_URL` (see `.env.example`).
+Si el bot alcanza a mostrar los botones, la extraccion anduvo y el problema
+esta en la fase de descarga, no en la de metadata.
 
-If every path is blocked anyway, `downloader.py` walks a retry ladder and, as a
-last resort, falls back to the `android` player client. That one still works but
-only serves format 18 (**AAC ~96 kbps**), so the bot appends a *"Calidad
-degradada"* warning to the Discord message instead of silently filling the
-library with low-bitrate files. Seeing that warning means the token provider is
-down or blocked — check it before the whole library drifts.
+**Causa:** la version de yt-dlp. La estable `2026.07.04` solo conseguia URLs
+del cliente `android_vr` y googlevideo las rechazaba. **El nightly del mismo
+dia bajaba los mismos videos a calidad completa** (opus 251, ~130 kbps).
+
+Por eso el `Dockerfile` instala yt-dlp con `--pre` en una capa que no se
+cachea. Si vuelve a fallar, lo primero es rebuildear sin cache.
+
+### Runtime JS: deno, no node
+
+yt-dlp exige **node >= 22** y `python:3.12-slim` trae v20, que descarta en
+silencio dejando `JS runtimes: none` en el log verbose. La imagen instala
+**deno**, que es el runtime que yt-dlp usa por defecto.
+
+### Callejones sin salida (probados, no repetir)
+
+Medido el 2026-08-18 desde la IP real del pentium, con la estable:
+
+| Intento | Resultado |
+|---|---|
+| Sidecar bgutil de PO Token | Emite el token, pero YouTube fuerza SABR y los formatos web quedan sin URL. Sin efecto. |
+| Barrido de los 12 `player_client` | Solo `android` bajaba, y solo el formato 18 (AAC ~96k). El resto: "format is not available". |
+| Impersonation TLS (`curl_cffi`) | Sin efecto sobre el 403. |
+| Otras versiones estables (`2026.6.9`) | Mismo 403. |
+| Otros videos | Mismo 403 en los 3 probados. |
+
+El sidecar quedo versionado en `docker-compose.pot-provider.yml`, apagado, por
+si YouTube vuelve a exigir el token.
+
+### Piso de calidad
+
+El postproceso reencodea a mp3 320 venga lo que venga. Una fuente de 96k
+entraria a la libreria con etiqueta de 320 sin serlo, y despues no hay forma
+barata de encontrarla. Por eso `MIN_MUSIC_ABR` (default 100 kbps) descarta la
+descarga y avisa en Discord en vez de guardarla.
+
+Para video el ultimo escalon de la escalera si se acepta, marcado con un aviso
+de calidad degradada: ahi 360p es visible y el archivo no se disfraza.
+
 
 ## 📄 License
 

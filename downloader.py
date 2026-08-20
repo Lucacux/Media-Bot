@@ -51,21 +51,35 @@ def _impersonate_target():
         return None
 
 
-# ── Reintentos ante el 403 de googlevideo ────────────────────────────────────
-# El 403 no viene de la extracción (esa anda: por eso el bot llega a mostrar los
-# botones) sino del GET al stream: YouTube exige un PO Token atado al video y,
-# sin proveedor, yt-dlp cae al cliente android_vr, cuyas URLs googlevideo
-# rechaza con 403. Verificado a mano el 2026-08-18 contra tres videos distintos
-# y con yt-dlp 2026.6.9 y 2026.7.4: mismo error, así que no era la versión.
+# ── Reintentos ante los bloqueos de YouTube ──────────────────────────────────
+# El 403 nunca vino de la extraccion (esa andaba: por eso el bot llegaba a
+# mostrar los botones) sino del GET al stream. Medido el 2026-08-18 contra la
+# IP real del pentium, la causa era la version de yt-dlp: la estable 2026.07.04
+# solo conseguia URLs del cliente android_vr y googlevideo las rechazaba con
+# 403. Con el nightly bajan los 251/opus ~130k de siempre.
 #
-# Los escalones van de mejor a peor calidad; el último degrada a AAC ~96k pero
-# baja, y marca progress.degraded para que el bot lo diga en Discord en vez de
-# ensuciar la librería en silencio.
-_JS_RUNTIMES = {'deno': {}, 'node': {}}   # el que esté presente en la imagen
+# Descartado con pruebas en ese mismo host, no volver a intentarlo a ciegas:
+#   - Sidecar bgutil de PO Token: emite el token, pero YouTube fuerza SABR y
+#     los formatos web quedan sin URL igual. Cero diferencia sobre el 403.
+#   - Barrido de los 12 player_client: solo 'android' bajaba, y solo el formato
+#     18 (AAC ~96k). Todos los web/tv/mweb daban "format is not available".
+#   - Impersonation TLS via curl_cffi: sin efecto sobre el 403.
+#
+# Los escalones van de mejor a peor calidad. El ultimo degrada a ~96k: sirve
+# para que un video no se pierda, pero para musica queda por debajo de
+# MIN_MUSIC_ABR y se rechaza (ver download_music).
 
-# Sidecar bgutil que emite los PO Token. Si la env no está, el plugin usa su
-# default (127.0.0.1:4416), que dentro del contenedor del bot no existe.
+_JS_RUNTIMES = {'deno': {}}   # la imagen instala deno a proposito: yt-dlp exige
+                              # node >= 22 y Debian slim trae v20, que descarta
+                              # en silencio dejando "JS runtimes: none"
+
+# Proveedor de PO Token (sidecar bgutil). Viene vacio porque hoy no aporta
+# nada; queda cableado para poder encenderlo por env, sin tocar codigo, si
+# YouTube vuelve a cambiar. Ver docker-compose.pot-provider.yml.
 POT_PROVIDER_URL = os.getenv('POT_PROVIDER_URL', '').strip()
+
+# Piso de calidad para la libreria de musica, en kbps.
+MIN_MUSIC_ABR = float(os.getenv('MIN_MUSIC_ABR', '100'))
 
 
 def _pot_args() -> dict:
@@ -73,19 +87,18 @@ def _pot_args() -> dict:
         return {}
     return {'youtubepot-bgutilhttp': {'base_url': [POT_PROVIDER_URL]}}
 
+
 _RETRY_LADDER = (
-    ({},                                               'directo',             False),
-    ({'cachedir': False},                              'sin cache de player', False),
-    ({'cachedir': False, 'source_address': '0.0.0.0'}, 'forzando IPv4',       False),
+    ({},                                 'directo',             False),
+    ({'cachedir': False},                'sin cache de player', False),
     ({'cachedir': False,
       'extractor_args': {'youtube': {
-          'player_client': ['web_safari', 'tv', 'mweb'],
-          'fetch_pot':     ['always'],
-      }}},                                             'PO token (bgutil)',   False),
+          'fetch_pot': ['always'],
+      }}},                               'con PO token',        False),
     ({'cachedir': False,
       'extractor_args': {'youtube': {
           'player_client': ['android'],
-      }}},                                             'cliente android',     True),
+      }}},                               'cliente android',     True),
 )
 
 _BLOCKED_RE = re.compile(
@@ -95,12 +108,29 @@ _BLOCKED_RE = re.compile(
 )
 
 
+def _audio_stats(info: dict) -> tuple[str, str, float | None]:
+    """(format_id, acodec, abr en kbps) del stream de audio que se bajo."""
+    fuente = None
+    for clave in ('requested_downloads', 'requested_formats'):
+        for entrada in info.get(clave) or ():
+            if entrada.get('acodec') and entrada['acodec'] != 'none':
+                fuente = entrada
+                break
+        if fuente:
+            break
+    fuente = fuente or info
+    abr = fuente.get('abr') or info.get('abr')
+    return (str(fuente.get('format_id') or '?'),
+            str(fuente.get('acodec') or '?'),
+            float(abr) if abr else None)
+
+
 def _extract_with_retries(url: str, opts: dict, *, download: bool = True,
                           progress: 'ProgressState | None' = None) -> dict:
     """
     Corre extract_info bajando por la escalera mientras el error huela a bloqueo
     de YouTube. Cualquier otro error (video privado, disco lleno) se propaga en
-    el primer intento: reintentar ahí solo tarda más y confunde el diagnóstico.
+    el primer intento: reintentar ahi solo tarda mas y confunde el diagnostico.
     """
     ladder   = _RETRY_LADDER if _is_youtube(url) else _RETRY_LADDER[:1]
     last_exc = None
@@ -120,6 +150,11 @@ def _extract_with_retries(url: str, opts: dict, *, download: bool = True,
             print(f"[yt-dlp] '{label}' bloqueado, sigo: {exc}", flush=True)
             continue
 
+        if download:
+            fmt, acodec, abr = _audio_stats(result)
+            kbps = f"{abr:.0f} kbps" if abr else "bitrate desconocido"
+            print(f"[yt-dlp] '{label}' -> formato {fmt} ({acodec}, {kbps})",
+                  flush=True)
         if last_exc:
             print(f"[yt-dlp] recuperado con '{label}': {url}", flush=True)
         if degraded and progress is not None:
@@ -127,6 +162,16 @@ def _extract_with_retries(url: str, opts: dict, *, download: bool = True,
         return result
 
     raise last_exc
+
+
+def _discard(mp3_path: str) -> None:
+    """Borra un mp3 rechazado y las miniaturas que quedaron a su lado."""
+    stem = os.path.splitext(mp3_path)[0]
+    for path in (mp3_path, *(stem + ext for ext in IMG_EXTS)):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def get_info(url: str) -> dict:
@@ -377,6 +422,20 @@ def download_music(url: str, info: dict, base_path: str, progress: ProgressState
     mp3_path = result['requested_downloads'][0]['filepath']
     if not mp3_path.lower().endswith('.mp3'):
         mp3_path = os.path.splitext(mp3_path)[0] + '.mp3'
+
+    # Piso de calidad. El postproceso reencodea a mp3 320 venga lo que venga,
+    # asi que una fuente de 96k entraria a la libreria con una etiqueta de 320
+    # que no se corresponde con nada: el archivo miente y despues no hay forma
+    # barata de encontrarlo. Preferimos fallar y avisar.
+    fmt, acodec, abr = _audio_stats(result)
+    if (abr is not None and abr < MIN_MUSIC_ABR) or (abr is None and progress.degraded):
+        _discard(mp3_path)
+        detalle = f"{abr:.0f} kbps" if abr else "bitrate desconocido"
+        raise RuntimeError(
+            f"Fuente de baja calidad ({acodec}, formato {fmt}, {detalle}); "
+            f"el minimo para la libreria es {MIN_MUSIC_ABR:.0f} kbps. "
+            "No lo guardo para no ensuciar la coleccion."
+        )
 
     # tags + carátula cuadrada embebida
     _embed_cover_and_tags(

@@ -44,14 +44,15 @@ def progress_bar(percent: float, length: int = 16) -> str:
 
 def degraded_warning(progress: ProgressState) -> str:
     """
-    Aviso cuando la descarga solo salio por un escalon de peor calidad. Sin esto
-    la libreria se llena de AAC ~96k sin que nadie se entere de que el camino
-    bueno (bestaudio + PO token) esta caido.
+    Aviso cuando la descarga solo salio por un escalon de peor calidad. Aplica
+    a video: la musica por debajo de MIN_MUSIC_ABR se rechaza directamente en
+    downloader.py en vez de entrar a la libreria disfrazada de 320.
     """
     if not progress.degraded:
         return ""
-    return (f"\n⚠️ Calidad degradada: salio por `{progress.degraded}` "
-            f"(audio ~96 kbps). Revisa el proveedor de PO Token.")
+    return (f"\n⚠️ Calidad degradada: salio por `{progress.degraded}`, "
+            f"el unico camino que quedaba. Si se repite, rebuildeá la imagen "
+            f"sin cache para traer el ultimo yt-dlp.")
 
 
 def build_progress_content(progress: ProgressState, media_type: str) -> str:
