@@ -69,9 +69,34 @@ def _impersonate_target():
 # para que un video no se pierda, pero para musica queda por debajo de
 # MIN_MUSIC_ABR y se rechaza (ver download_music).
 
-_JS_RUNTIMES = {'deno': {}}   # la imagen instala deno a proposito: yt-dlp exige
-                              # node >= 22 y Debian slim trae v20, que descarta
-                              # en silencio dejando "JS runtimes: none"
+# Runtime JS para los desafios del player de YouTube. Sin uno, yt-dlp pierde la
+# mitad de los formatos.
+#
+# OJO con el default: usado como libreria, yt-dlp NO autodetecta nada. Hace
+# `params.get('js_runtimes', {'deno': {}})` (YoutubeDL.py) y se queda con deno a
+# secas, exactamente igual que el CLI ("Only 'deno' is enabled by default").
+# Tener node instalado no alcanza: hay que nombrarlo. Y ademas tiene que ser
+# node >= 22 (utils/_jsruntime.py, NodeJsRuntime.MIN_SUPPORTED_VERSION); Debian
+# slim trae v20 y yt-dlp lo descarta en silencio dejando "JS runtimes: none".
+#
+# La imagen instala deno a proposito, asi que el default de aca es deno. La env
+# existe para poder correr el bot fuera del contenedor (por ejemplo en un host
+# con node 22+ y sin deno) sin tocar codigo:
+#     JS_RUNTIMES=node
+#     JS_RUNTIMES=deno,node
+#     JS_RUNTIMES=deno:/usr/local/bin/deno
+def _parse_js_runtimes(spec: str) -> dict:
+    runtimes = {}
+    for item in spec.split(','):
+        item = item.strip()
+        if not item:
+            continue
+        name, _, path = item.partition(':')
+        runtimes[name.strip().lower()] = {'path': path.strip()} if path.strip() else {}
+    return runtimes
+
+
+_JS_RUNTIMES = _parse_js_runtimes(os.getenv('JS_RUNTIMES', 'deno'))
 
 # Proveedor de PO Token (sidecar bgutil). Viene vacio porque hoy no aporta
 # nada; queda cableado para poder encenderlo por env, sin tocar codigo, si
@@ -427,8 +452,17 @@ def download_music(url: str, info: dict, base_path: str, progress: ProgressState
     # asi que una fuente de 96k entraria a la libreria con una etiqueta de 320
     # que no se corresponde con nada: el archivo miente y despues no hay forma
     # barata de encontrarlo. Preferimos fallar y avisar.
+    #
+    # El escalon degradado baja el itag 18, para el que yt-dlp no reporta 'abr'
+    # (verificado el 2026-08-22 bajando esa rama a mano). Por eso "sin bitrate y
+    # ademas degradado" cuenta como reprobado: si tuvieramos que adivinar, ese
+    # formato son ~96k de AAC.
+    #
+    # MIN_MUSIC_ABR=0 apaga el piso entero, incluida esa heuristica.
     fmt, acodec, abr = _audio_stats(result)
-    if (abr is not None and abr < MIN_MUSIC_ABR) or (abr is None and progress.degraded):
+    if MIN_MUSIC_ABR > 0 and (
+            (abr is not None and abr < MIN_MUSIC_ABR)
+            or (abr is None and progress.degraded)):
         _discard(mp3_path)
         detalle = f"{abr:.0f} kbps" if abr else "bitrate desconocido"
         raise RuntimeError(

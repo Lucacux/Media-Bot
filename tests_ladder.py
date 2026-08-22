@@ -3,10 +3,8 @@ import os, sys, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import downloader as d
 
-# bot.py llama a bot.run(TOKEN) al importarse (no tiene guarda __main__), asi
-# que lo neutralizamos para poder testear sus helpers puros.
-from discord.ext import commands
-commands.Bot.run = lambda self, *a, **k: None
+# bot.py tiene guarda __main__, asi que importarlo no arranca el cliente de
+# Discord y podemos testear sus helpers puros.
 import bot as b
 
 calls = []
@@ -81,10 +79,26 @@ run(YT, lambda n, o: {"ok": 1})
 assert 'youtubepot-bgutilhttp' not in calls[0]['extractor_args']
 print("6) base_url del provider: se inyecta si esta la env, se omite si no")
 
-# 7) la imagen instala deno; node de Debian (v20) no lo soporta yt-dlp
+# 7) runtime JS: por defecto deno (lo que instala la imagen), configurable por
+#    env para poder correr fuera del contenedor. yt-dlp como libreria no
+#    autodetecta: si no lo nombras, no lo usa.
 run(YT, lambda n, o: {"ok": 1})
 assert calls[0]['js_runtimes'] == {'deno': {}}
-print("7) js_runtimes pide deno")
+
+assert d._parse_js_runtimes('deno')            == {'deno': {}}
+assert d._parse_js_runtimes('node')            == {'node': {}}
+assert d._parse_js_runtimes('deno, node')      == {'deno': {}, 'node': {}}
+assert d._parse_js_runtimes('DENO')            == {'deno': {}}
+assert d._parse_js_runtimes('')                == {}
+assert d._parse_js_runtimes('deno:/usr/local/bin/deno') == {
+    'deno': {'path': '/usr/local/bin/deno'}}
+
+previo = d._JS_RUNTIMES
+d._JS_RUNTIMES = d._parse_js_runtimes('node')
+run(YT, lambda n, o: {"ok": 1})
+assert calls[0]['js_runtimes'] == {'node': {}}
+d._JS_RUNTIMES = previo
+print("7) js_runtimes: deno por defecto, override por JS_RUNTIMES")
 
 # 8) _audio_stats saca el bitrate del stream de audio realmente bajado
 assert d._audio_stats({'requested_downloads': [
@@ -122,6 +136,24 @@ print("9) fuente de 96 kbps: rechazada y borrada ->", msg.split(';')[0])
 msg, quedo = intento_musica(None, True)
 assert msg and "desconocido" in msg and not quedo
 print("9b) bitrate desconocido en escalon degradado: tambien rechazada")
+
+# 9c) fuente buena: pasa el piso y el mp3 se queda
+msg, quedo = intento_musica(133.7, False)
+assert msg is None and quedo
+print("9c) fuente de 134 kbps: pasa el piso, el mp3 se queda")
+
+# 9d) MIN_MUSIC_ABR=0 apaga el piso entero, tambien la rama de "sin bitrate".
+#     Sin esto el escape hatch no escapaba: el itag 18 del escalon degradado no
+#     trae abr, asi que caia por la segunda condicion aunque el piso fuera 0.
+piso = d.MIN_MUSIC_ABR
+d.MIN_MUSIC_ABR = 0.0
+msg, quedo = intento_musica(None, True)
+assert msg is None and quedo
+msg, quedo = intento_musica(48.0, True)
+assert msg is None and quedo
+d.MIN_MUSIC_ABR = piso
+print("9d) MIN_MUSIC_ABR=0 desactiva el piso, incluso sin bitrate")
+
 d._extract_with_retries = original
 
 print("\nTODO OK")

@@ -371,4 +371,5 @@ async def on_message(message: discord.Message):
     await bot.process_commands(message)
 
 
-bot.run(TOKEN)
+if __name__ == "__main__":
+    bot.run(TOKEN)
