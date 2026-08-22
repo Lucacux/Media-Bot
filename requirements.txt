@@ -20,4 +20,8 @@ python-dotenv==1.2.2
 rich==15.0.0
 typing_extensions==4.15.0
 yarl==1.23.0
-yt-dlp==2026.6.9
+# yt-dlp lo instala el Dockerfile con --pre (nightly): ver el comentario ahi.
+# Aca solo queda el plugin, que sin yt-dlp igual no hace nada.
+# Plugin de PO Token. Hoy no hace falta (el nightly baja sin token), pero
+# instalarlo permite encender el sidecar con POT_PROVIDER_URL sin rebuildear.
+bgutil-ytdlp-pot-provider>=1.3.1

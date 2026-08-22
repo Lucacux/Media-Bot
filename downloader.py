@@ -51,6 +51,154 @@ def _impersonate_target():
         return None
 
 
+# ── Reintentos ante los bloqueos de YouTube ──────────────────────────────────
+# El 403 nunca vino de la extraccion (esa andaba: por eso el bot llegaba a
+# mostrar los botones) sino del GET al stream. Medido el 2026-08-18 contra la
+# IP real del pentium, la causa era la version de yt-dlp: la estable 2026.07.04
+# solo conseguia URLs del cliente android_vr y googlevideo las rechazaba con
+# 403. Con el nightly bajan los 251/opus ~130k de siempre.
+#
+# Descartado con pruebas en ese mismo host, no volver a intentarlo a ciegas:
+#   - Sidecar bgutil de PO Token: emite el token, pero YouTube fuerza SABR y
+#     los formatos web quedan sin URL igual. Cero diferencia sobre el 403.
+#   - Barrido de los 12 player_client: solo 'android' bajaba, y solo el formato
+#     18 (AAC ~96k). Todos los web/tv/mweb daban "format is not available".
+#   - Impersonation TLS via curl_cffi: sin efecto sobre el 403.
+#
+# Los escalones van de mejor a peor calidad. El ultimo degrada a ~96k: sirve
+# para que un video no se pierda, pero para musica queda por debajo de
+# MIN_MUSIC_ABR y se rechaza (ver download_music).
+
+# Runtime JS para los desafios del player de YouTube. Sin uno, yt-dlp pierde la
+# mitad de los formatos.
+#
+# OJO con el default: usado como libreria, yt-dlp NO autodetecta nada. Hace
+# `params.get('js_runtimes', {'deno': {}})` (YoutubeDL.py) y se queda con deno a
+# secas, exactamente igual que el CLI ("Only 'deno' is enabled by default").
+# Tener node instalado no alcanza: hay que nombrarlo. Y ademas tiene que ser
+# node >= 22 (utils/_jsruntime.py, NodeJsRuntime.MIN_SUPPORTED_VERSION); Debian
+# slim trae v20 y yt-dlp lo descarta en silencio dejando "JS runtimes: none".
+#
+# La imagen instala deno a proposito, asi que el default de aca es deno. La env
+# existe para poder correr el bot fuera del contenedor (por ejemplo en un host
+# con node 22+ y sin deno) sin tocar codigo:
+#     JS_RUNTIMES=node
+#     JS_RUNTIMES=deno,node
+#     JS_RUNTIMES=deno:/usr/local/bin/deno
+def _parse_js_runtimes(spec: str) -> dict:
+    runtimes = {}
+    for item in spec.split(','):
+        item = item.strip()
+        if not item:
+            continue
+        name, _, path = item.partition(':')
+        runtimes[name.strip().lower()] = {'path': path.strip()} if path.strip() else {}
+    return runtimes
+
+
+_JS_RUNTIMES = _parse_js_runtimes(os.getenv('JS_RUNTIMES', 'deno'))
+
+# Proveedor de PO Token (sidecar bgutil). Viene vacio porque hoy no aporta
+# nada; queda cableado para poder encenderlo por env, sin tocar codigo, si
+# YouTube vuelve a cambiar. Ver docker-compose.pot-provider.yml.
+POT_PROVIDER_URL = os.getenv('POT_PROVIDER_URL', '').strip()
+
+# Piso de calidad para la libreria de musica, en kbps.
+MIN_MUSIC_ABR = float(os.getenv('MIN_MUSIC_ABR', '100'))
+
+
+def _pot_args() -> dict:
+    if not POT_PROVIDER_URL:
+        return {}
+    return {'youtubepot-bgutilhttp': {'base_url': [POT_PROVIDER_URL]}}
+
+
+_RETRY_LADDER = (
+    ({},                                 'directo',             False),
+    ({'cachedir': False},                'sin cache de player', False),
+    ({'cachedir': False,
+      'extractor_args': {'youtube': {
+          'fetch_pot': ['always'],
+      }}},                               'con PO token',        False),
+    ({'cachedir': False,
+      'extractor_args': {'youtube': {
+          'player_client': ['android'],
+      }}},                               'cliente android',     True),
+)
+
+_BLOCKED_RE = re.compile(
+    r'HTTP Error 40[13]|Forbidden|Sign in to confirm|not a bot'
+    r'|Requested format is not available|DRM protected',
+    re.I,
+)
+
+
+def _audio_stats(info: dict) -> tuple[str, str, float | None]:
+    """(format_id, acodec, abr en kbps) del stream de audio que se bajo."""
+    fuente = None
+    for clave in ('requested_downloads', 'requested_formats'):
+        for entrada in info.get(clave) or ():
+            if entrada.get('acodec') and entrada['acodec'] != 'none':
+                fuente = entrada
+                break
+        if fuente:
+            break
+    fuente = fuente or info
+    abr = fuente.get('abr') or info.get('abr')
+    return (str(fuente.get('format_id') or '?'),
+            str(fuente.get('acodec') or '?'),
+            float(abr) if abr else None)
+
+
+def _extract_with_retries(url: str, opts: dict, *, download: bool = True,
+                          progress: 'ProgressState | None' = None) -> dict:
+    """
+    Corre extract_info bajando por la escalera mientras el error huela a bloqueo
+    de YouTube. Cualquier otro error (video privado, disco lleno) se propaga en
+    el primer intento: reintentar ahi solo tarda mas y confunde el diagnostico.
+    """
+    ladder   = _RETRY_LADDER if _is_youtube(url) else _RETRY_LADDER[:1]
+    last_exc = None
+
+    for extra, label, degraded in ladder:
+        try:
+            attempt = {**opts, 'js_runtimes': _JS_RUNTIMES, **extra}
+            attempt['extractor_args'] = {
+                **_pot_args(), **attempt.get('extractor_args', {}),
+            }
+            with yt_dlp.YoutubeDL(attempt) as ydl:
+                result = ydl.extract_info(url, download=download)
+        except Exception as exc:
+            if not _BLOCKED_RE.search(str(exc)):
+                raise
+            last_exc = exc
+            print(f"[yt-dlp] '{label}' bloqueado, sigo: {exc}", flush=True)
+            continue
+
+        if download:
+            fmt, acodec, abr = _audio_stats(result)
+            kbps = f"{abr:.0f} kbps" if abr else "bitrate desconocido"
+            print(f"[yt-dlp] '{label}' -> formato {fmt} ({acodec}, {kbps})",
+                  flush=True)
+        if last_exc:
+            print(f"[yt-dlp] recuperado con '{label}': {url}", flush=True)
+        if degraded and progress is not None:
+            progress.degraded = label
+        return result
+
+    raise last_exc
+
+
+def _discard(mp3_path: str) -> None:
+    """Borra un mp3 rechazado y las miniaturas que quedaron a su lado."""
+    stem = os.path.splitext(mp3_path)[0]
+    for path in (mp3_path, *(stem + ext for ext in IMG_EXTS)):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
 def get_info(url: str) -> dict:
     """
     Extrae metadata de la URL. Para sitios externos usa User-Agent de Chrome
@@ -75,8 +223,7 @@ def get_info(url: str) -> dict:
             opts['impersonate'] = target   # imita Chrome → evita 410 Gone
 
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            return ydl.extract_info(url, download=False)
+        return _extract_with_retries(url, opts, download=False)
     except Exception:
         if _is_youtube(url):
             raise   # para YouTube propagamos el error igual que antes
@@ -103,6 +250,7 @@ class ProgressState:
         self.postprocessing = False
         self.done           = False
         self.error          = None
+        self.degraded       = None   # etiqueta del escalon degradado que salvo la descarga
 
     def hook(self, d: dict):
         if d['status'] == 'downloading':
@@ -293,13 +441,35 @@ def download_music(url: str, info: dict, base_path: str, progress: ProgressState
         'no_warnings': True,
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        result = ydl.extract_info(url, download=True)
+    result = _extract_with_retries(url, ydl_opts, download=True, progress=progress)
 
     # ruta final del mp3 (tras la extracción de audio)
     mp3_path = result['requested_downloads'][0]['filepath']
     if not mp3_path.lower().endswith('.mp3'):
         mp3_path = os.path.splitext(mp3_path)[0] + '.mp3'
+
+    # Piso de calidad. El postproceso reencodea a mp3 320 venga lo que venga,
+    # asi que una fuente de 96k entraria a la libreria con una etiqueta de 320
+    # que no se corresponde con nada: el archivo miente y despues no hay forma
+    # barata de encontrarlo. Preferimos fallar y avisar.
+    #
+    # El escalon degradado baja el itag 18, para el que yt-dlp no reporta 'abr'
+    # (verificado el 2026-08-22 bajando esa rama a mano). Por eso "sin bitrate y
+    # ademas degradado" cuenta como reprobado: si tuvieramos que adivinar, ese
+    # formato son ~96k de AAC.
+    #
+    # MIN_MUSIC_ABR=0 apaga el piso entero, incluida esa heuristica.
+    fmt, acodec, abr = _audio_stats(result)
+    if MIN_MUSIC_ABR > 0 and (
+            (abr is not None and abr < MIN_MUSIC_ABR)
+            or (abr is None and progress.degraded)):
+        _discard(mp3_path)
+        detalle = f"{abr:.0f} kbps" if abr else "bitrate desconocido"
+        raise RuntimeError(
+            f"Fuente de baja calidad ({acodec}, formato {fmt}, {detalle}); "
+            f"el minimo para la libreria es {MIN_MUSIC_ABR:.0f} kbps. "
+            "No lo guardo para no ensuciar la coleccion."
+        )
 
     # tags + carátula cuadrada embebida
     _embed_cover_and_tags(
@@ -344,8 +514,7 @@ def download_video(url: str, info: dict, base_path: str, progress: ProgressState
         'no_warnings': True,
     }
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    _extract_with_retries(url, ydl_opts, download=True, progress=progress)
 
     progress.done = True
     return out_dir
@@ -392,8 +561,7 @@ def download_other(url: str, progress: ProgressState) -> tuple[str, str]:
     if target:
         ydl_opts['impersonate'] = target   # imita Chrome → evita 410 Gone
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        ydl.download([url])
+    _extract_with_retries(url, ydl_opts, download=True, progress=progress)
 
     progress.done = True
     return SHOW_DIR, filename

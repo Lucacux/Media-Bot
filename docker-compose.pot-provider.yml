@@ -1,0 +1,33 @@
+# Sidecar bgutil de PO Token — OPCIONAL, HOY APAGADO.
+#
+# Se probo el 2026-08-18 contra la IP real del pentium y NO resolvio el 403:
+# el provider emite el token, pero YouTube fuerza SABR y los formatos web
+# quedan sin URL igual. Lo que si resolvio fue pasar yt-dlp a nightly.
+#
+# Queda versionado porque el costo de mantenerlo es cero y, si YouTube vuelve
+# a exigir el token, se enciende sin tocar codigo:
+#   1. docker compose -f docker-compose.pot-provider.yml up -d
+#   2. POT_PROVIDER_URL=http://bgutil-pot-provider:4416 en el env de Dokploy
+#   3. redeploy del Media-Bot
+#
+# La red es la de Dokploy: el Media-Bot corre como servicio de Swarm ahi, y el
+# provider tiene que resolverse por nombre desde el contenedor del bot.
+
+services:
+  bgutil-pot-provider:
+    image: brainicism/bgutil-ytdlp-pot-provider:1.3.1
+    container_name: bgutil-pot-provider
+    restart: unless-stopped
+    # Sin ports: nadie fuera de la red interna tiene por que llegarle.
+    networks:
+      - dokploy-network
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://127.0.0.1:4416/ping"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+networks:
+  dokploy-network:
+    external: true
