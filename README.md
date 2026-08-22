@@ -50,8 +50,22 @@ esta en la fase de descarga, no en la de metadata.
 del cliente `android_vr` y googlevideo las rechazaba. **El nightly del mismo
 dia bajaba los mismos videos a calidad completa** (opus 251, ~130 kbps).
 
-Por eso el `Dockerfile` instala yt-dlp con `--pre` en una capa que no se
-cachea. Si vuelve a fallar, lo primero es rebuildear sin cache.
+**Version en uso:** el `Dockerfile` pinnea `yt-dlp[default]==2026.8.19`, la
+primera estable posterior al problema. Se verifico **desde la IP del pentium**
+(probarla desde otra maquina no dice nada: el 403 dependia del origen) y con
+descarga real, no `--print` — `--print` implica `--simulate` y solo ejercita la
+extraccion, que era justamente la parte que nunca fallaba. Resultado: 5 de 5
+videos, formato 251/opus, 106-134 kbps.
+
+Si una version futura vuelve a romperse, el diagnostico es el mismo y no hay
+que editar el `Dockerfile`: se cambia por build-arg.
+
+```
+# volver al nightly
+docker build --build-arg YTDLP_PIP='--pre yt-dlp[default]' .
+# probar otra estable
+docker build --build-arg YTDLP_PIP='yt-dlp[default]==X.Y.Z' .
+```
 
 ### Runtime JS: deno, no node
 

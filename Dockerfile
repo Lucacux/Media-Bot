@@ -32,20 +32,26 @@ RUN pip install --no-cache-dir -r requirements.txt
 # yt-dlp aparte y al final: YouTube rompe a las versiones viejas cada pocas
 # semanas, y asi el rebuild no arrastra el resto de las capas.
 #
-# Va con --pre (nightly) a proposito: el 2026-08-18 la estable 2026.07.04 daba
-# 403 en todas las descargas de YouTube y el nightly del mismo dia las bajaba a
-# calidad completa, medido desde la IP del pentium. Cambiar YTDLP_REFRESH (o
-# rebuildear sin cache) fuerza traer la ultima.
+# Version pinneada a proposito. Historia corta: el 2026-08-18 la estable
+# 2026.07.04 daba 403 en todas las descargas de YouTube y el nightly del mismo
+# dia las bajaba a calidad completa, asi que esto vivio un tiempo en --pre. El
+# 2026-08-22 se verifico la estable 2026.8.19 desde la IP del pentium (que es
+# donde el 403 se manifestaba, no alcanza probarla desde otra maquina) con
+# descarga REAL --no-simulate, no --print, porque el 403 aparecia al bajar y no
+# al extraer: 5 de 5 videos, formato 251/opus, 106-134 kbps. Misma muestra con
+# la que se habia validado el nightly.
 #
-# El 2026-08-22 salio la estable 2026.8.19 y baja bien (251/opus 134k) probada
-# desde la Kali, pero todavia NO desde el pentium, que es donde fallaba. Cuando
-# se verifique ahi, pinnearla es un solo flag y deja los builds reproducibles:
+# Se pinnea en vez de dejar --pre porque el nightly es un blanco movil: cada
+# rebuild traeria una version distinta sin probar.
 #
-#   docker build --build-arg YTDLP_PIP='yt-dlp[default]==2026.8.19' .
+# Si una estable futura vuelve a romperse, el camino de vuelta no es editar
+# esto sino pasar el build-arg:
 #
-# y al reves, si una estable vuelve a romperse, --build-arg YTDLP_PIP='--pre yt-dlp[default]'.
+#   docker build --build-arg YTDLP_PIP='--pre yt-dlp[default]' .
+#
+# YTDLP_REFRESH solo existe para invalidar la cache de esta capa a mano.
 ARG YTDLP_REFRESH=2026-08-22
-ARG YTDLP_PIP="--pre yt-dlp[default]"
+ARG YTDLP_PIP="yt-dlp[default]==2026.8.19"
 RUN pip install --no-cache-dir -U ${YTDLP_PIP} \
  && python -c "import yt_dlp; print('yt-dlp', yt_dlp.version.__version__)"
 
