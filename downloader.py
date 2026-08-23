@@ -162,7 +162,15 @@ def _extract_with_retries(url: str, opts: dict, *, download: bool = True,
 
     for extra, label, degraded in ladder:
         try:
-            attempt = {**opts, 'js_runtimes': _JS_RUNTIMES, **extra}
+            # noplaylist va como DEFAULT (antes de **opts, para que un caller
+            # pueda pedir lo contrario). Una URL de YouTube copiada mientras
+            # se mira un video trae `&list=...&index=N` pegado, y sin esto
+            # yt-dlp se lleva la playlist entera por delante: el 2026-08-22 un
+            # link sano murio con "Video unavailable ... copyright removal"
+            # de OTRO video, el 57_Jlub_qTk, que era una entrada muerta de la
+            # lista. Con noplaylist se baja solo el video apuntado por `v=`.
+            attempt = {'noplaylist': True, **opts,
+                       'js_runtimes': _JS_RUNTIMES, **extra}
             attempt['extractor_args'] = {
                 **_pot_args(), **attempt.get('extractor_args', {}),
             }

@@ -55,6 +55,44 @@ def degraded_warning(progress: ProgressState) -> str:
             f"sin cache para traer el ultimo yt-dlp.")
 
 
+# Motivos por los que get_info() falla que NO son "URL invalida". Decir
+# "URL invalida o no accesible" cuando el link esta perfecto y el video fue
+# dado de baja manda a revisar lo que no es. Orden = prioridad: el primero que
+# matchee gana.
+_MOTIVOS_INFO = [
+    (re.compile(r'copyright', re.I),
+     "🚫 **Ese video fue dado de baja por copyright.** El link esta bien; el "
+     "video ya no esta en YouTube."),
+    # Dos redacciones distintas segun de donde venga: una entrada de playlist
+    # da "Video unavailable" y el video directo da "This video is
+    # unavailable". El `is` opcional cubre las dos.
+    (re.compile(r'video (is )?unavailable|video no disponible'
+                r'|has been removed|no longer available', re.I),
+     "🚫 **Ese video ya no esta disponible en YouTube.** El link esta bien, "
+     "pero YouTube lo dio de baja. Si lo estas viendo ahora, es la pestana "
+     "reproduciendo lo que ya tenia cargado."),
+    (re.compile(r'private video', re.I),
+     "🔒 **El video es privado.**"),
+    (re.compile(r'confirm your age|age-restricted', re.I),
+     "🔞 **El video tiene restriccion de edad** y no se puede bajar sin sesion."),
+    (re.compile(r'members-only|join this channel', re.I),
+     "💳 **El video es solo para miembros del canal.**"),
+    # yt-dlp lo dice de varias formas: "not available in your country" y
+    # "has not made this video available in your country". Basta el sufijo.
+    (re.compile(r'available in your country|geo.?restricted', re.I),
+     "🌍 **El video esta bloqueado en esta region.**"),
+]
+
+
+def explain_info_error(exc: Exception) -> str:
+    """Titular honesto para un fallo de get_info()."""
+    texto = str(exc)
+    for patron, mensaje in _MOTIVOS_INFO:
+        if patron.search(texto):
+            return mensaje
+    return "❌ No pude leer esa URL."
+
+
 def build_progress_content(progress: ProgressState, media_type: str) -> str:
     icons = {"music": "🎵", "video": "🎬", "other": "🎞️"}
     icon  = icons.get(media_type, "⬇️")
@@ -276,7 +314,8 @@ async def on_message(message: discord.Message):
     try:
         info = await loop.run_in_executor(None, downloader.get_info, url)
     except Exception as exc:
-        await status_msg.edit(content=f"❌ URL inválida o no accesible.\n```{exc}```")
+        await status_msg.edit(
+            content=f"{explain_info_error(exc)}\n```{exc}```")
         return
 
     # ── Mostrar embed y botones según tipo de URL ──

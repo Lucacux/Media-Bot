@@ -67,6 +67,22 @@ docker build --build-arg YTDLP_PIP='--pre yt-dlp[default]' .
 docker build --build-arg YTDLP_PIP='yt-dlp[default]==X.Y.Z' .
 ```
 
+### Links con playlist pegada
+
+Copiar la URL mientras se mira un video en YouTube trae
+`&list=...&index=N` adosado. Sin `noplaylist`, yt-dlp **se lleva la playlist
+entera por delante** — lo dice el mismo: *"Downloading playlist PL... - add
+--no-playlist to download just the video"* — y si una sola entrada de esa lista
+esta dada de baja, aborta todo.
+
+Eso paso el 2026-08-22: un link fallo reportando un takedown por copyright de
+`57_Jlub_qTk`, un video que el usuario nunca pidio y que solo compartia
+playlist con el suyo. El mensaje mandaba a revisar el link, que era lo unico
+que estaba bien.
+
+`_extract_with_retries()` inyecta `noplaylist: True` como **default** (antes de
+`**opts`, asi un caller puede pedir lo contrario si algun dia hace falta).
+
 ### Runtime JS: deno, no node
 
 Dos trampas encadenadas:
