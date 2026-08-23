@@ -156,4 +156,39 @@ print("9d) MIN_MUSIC_ABR=0 desactiva el piso, incluso sin bitrate")
 
 d._extract_with_retries = original
 
+# 10) noplaylist va SIEMPRE, y como default (un caller puede pedir lo contrario).
+#     Sin esto, un link copiado mientras se mira un video arrastra el
+#     `&list=...&index=N` y yt-dlp se lleva la playlist entera: el 2026-08-22 un
+#     link sano fallo reportando el copyright takedown de OTRO video de la lista.
+run(YT, lambda n, o: {"ok": 1})
+assert calls[0]['noplaylist'] is True
+
+res, err = run(YT, lambda n, o: {"ok": 1})
+d._extract_with_retries(YT, {'quiet': True, 'noplaylist': False}, download=False)
+assert calls[-1]['noplaylist'] is False
+print("10) noplaylist: True por defecto, el caller puede pedir lo contrario")
+
+# 11) el titular de error dice la verdad. "URL invalida o no accesible" para un
+#     video dado de baja manda a revisar el link, que es lo unico que estaba bien.
+casos = [
+    ("ERROR: [youtube] X: Video unavailable. It was removed following a "
+     "copyright removal request by BELLIA THIERRY", "copyright"),
+    ("ERROR: [youtube] X: Video unavailable",        "ya no esta disponible"),
+    # el video directo lo dice con un "is" en el medio; la entrada de playlist no
+    ("ERROR: [youtube] X: This video is unavailable", "ya no esta disponible"),
+    ("ERROR: [youtube] X: Private video",            "privado"),
+    ("ERROR: Sign in to confirm your age",           "restriccion de edad"),
+    ("ERROR: Join this channel to get access",       "solo para miembros"),
+    ("ERROR: The uploader has not made this video available in your country",
+                                                     "bloqueado en esta region"),
+    ("ERROR: unable to open for writing: No space left on device",
+                                                     "No pude leer esa URL"),
+]
+for texto, esperado in casos:
+    got = b.explain_info_error(Exception(texto))
+    assert esperado in got, f"{texto[:40]!r} -> {got!r}"
+assert "copyright" in b.explain_info_error(Exception(
+    "Video unavailable. It was removed following a copyright removal request"))
+print("11) explain_info_error: 7 motivos distinguidos, copyright gana a genericos")
+
 print("\nTODO OK")
